@@ -1,0 +1,26 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      # Deterministic only: no Ollama, no network, sub-second. Covers the
+      # guards, the intent rules, the route parser and the privacy layer —
+      # i.e. everything except the model itself.
+      - run: pip install pytest
+      - run: python -m pytest tests_new/ -q
+
+  router-eval:
+    # Needs a running Ollama, so it runs on demand rather than per-commit —
+    # the same reasoning as any slow integration suite.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt
+      - run: python evaluation/eval_router.py --scripted

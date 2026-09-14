@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Virtual environment
+.venv/
+venv/
+
+# macOS
+.DS_Store
+
+# Backups
+*.bak
+
+# Local runtime data — contains patient PII, do not commit
+data/*.db
+data/*.log
+data/calendar_invites/
+
+# Secrets
+.env
+*.pem
+*.key
+service-account*.json
