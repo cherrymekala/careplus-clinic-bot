@@ -11,7 +11,7 @@ Three controls:
                  so an incident can be reconstructed without storing PII twice
   minimise()     strip a conversation down to what the model actually needs
 
-Honest limitation, and say it in an interview: regex catches structured
+Honest limitation: regex catches structured
 identifiers and misses free-text names and addresses. It is a floor, not a
 ceiling — pair it with an NER model and treat it as defence in depth, never as
 the single control.

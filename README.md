@@ -1,302 +1,65 @@
 # CarePlus Clinic Bot
 
-CarePlus Clinic Bot is an AI-powered, multi-channel appointment booking system built with open-source tools.
+A clinic appointment-booking assistant on a **local LLM** (Ollama, `llama3.2:1b`), driven by a LangGraph state machine and reachable over web, WhatsApp, Telegram and Slack.
 
-It supports:
-- Conversational booking with LangGraph + local Ollama model
-- Calendar integration (Google Calendar with ICS fallback)
-- Notifications and reminders (with customer preferences + quiet hours)
-- Messaging platform integrations (Web, WhatsApp, Telegram, Slack)
-- Streamlit chat UI and FastAPI webhook API
+The interesting part isn't the bot, it's what **measuring it** found. The router that moves the conversation between stages had never been tested. A 20-case golden set showed it was 100% accurate at staying put and 0% accurate at moving forward, and that it would book an appointment the user had just cancelled.
 
-## Tech Stack
+| | before | after |
+|---|---:|---:|
+| Router accuracy (20 cases × 3 runs) | 0.633 | **0.800** |
+| Latency p50 | 1008 ms | **263 ms** |
+| Run-to-run instability | 1/20 cases | **0/20** |
+| Tests with assertions | 0 | **39** |
 
-- Python
-- LangGraph
-- LangChain Ollama (`ChatOllama`)
-- Ollama (`llama3.2:1b`)
-- FastAPI + Uvicorn
-- Streamlit
-- APScheduler
-- SQLite
-- Google Calendar API (optional)
+The full write-up, with each bug and fix, is in **[EVALUATION.md](EVALUATION.md)**.
 
-## Project Structure
+## What measurement found
 
-```text
-.
-├── agents/
-│   └── booking_agent.py
-├── api/
-│   └── webhook_api.py
-├── data/
-│   ├── db.py
-│   └── clinic.db
-├── services/
-│   ├── booking_service.py
-│   ├── calendar_service.py
-│   ├── doctor_service.py
-│   ├── i18n_service.py
-│   ├── messaging_service.py
-│   ├── notification_service.py
-│   └── reminder_scheduler.py
-├── test/
-│   ├── test_agent.py
-│   ├── test_new_features.py
-│   ├── test_persistence_and_preferences.py
-│   ├── test_service.py
-│   └── test_webhook_scheduler.py
-├── ui/
-│   └── chat_ui.py
-├── app.py
-└── requirements.txt
-```
+1. **The off-topic guardrail blocked everything.** The 1B model answered "no" to "book me in for dermatology". Fix: decide the certain cases in code, ask the model only about the ambiguous middle, and fail open.
+2. **The route parser was too strict.** The model returned `- select_speciality` and multi-line lists, which silently fell back to "stay put". Fix: parse leniently, validate strictly against the state machine's legal routes.
+3. **Cancellation was left to the model.** "no, cancel it" was routed to `collect_details`. Fix: cancel and backtrack are detected deterministically before any LLM call.
+4. **My own fix had an ordering bug.** The override ran after the guardrail, which swallowed it. Moving it first took cancellation from 0.667 to 1.000.
 
-## Key Features
+What's left: the router over-advances on ambiguous input ("hello", "what dates do you have"). The next step is a slot-filled precondition, which needs no model.
 
-### 1) AI Appointment Booking
+## How it's built
 
-- Stage-based conversation flow using LangGraph state machine
-- Specialty, doctor, date, slot, confirmation, and customer details collection
-- Local LLM invocation via Ollama (`llama3.2:1b`)
+![LangGraph booking flow](agents/langgraph_flow.png)
 
-### 2) Multilingual Support
+- **`agents/booking_agent.py`**: LangGraph state machine (greeting → speciality → doctor → date → slot → confirm → details), with an LLM router choosing each transition.
+- **`carekit/`**: the reliability layer that the evaluation produced.
+  - `intent.py`: layered on-topic and intent detection (rules first, model for the ambiguous rest)
+  - `routing.py`: lenient parsing and strict validation of the router's output
+  - `guards.py`: turn cap and no-progress detection, so a confused user can't loop forever on LLM calls
+  - `llm.py`: injectable client with timeouts, retries and typed failures, plus a scripted client for offline tests
+  - `privacy.py`: PII redaction before logs or model calls, a content-free audit trail, and conversation minimisation
+- **`services/`**: bookings, doctors, Google Calendar (with `.ics` fallback), reminders 24 h and 1 h before (APScheduler, deduplicated, quiet hours), and notifications per the patient's preferred channel.
+- **`api/webhook_api.py`**: FastAPI webhooks for web, WhatsApp Cloud API, Telegram and Slack, with sessions persisted in SQLite.
+- **`ui/chat_ui.py`**: Streamlit chat UI with a language selector.
 
-- Language detection from user text
-- Translation utility for core bot prompts and responses
-- UI language selector in Streamlit
-
-### 3) Calendar Integration
-
-- Tries Google Calendar event creation when credentials are configured
-- Falls back to generating `.ics` file invites if Google setup is unavailable
-
-### 4) Notifications + Reminders
-
-- Booking confirmation notifications
-- APScheduler job scans every 5 minutes for due reminders:
-  - T-24H
-  - T-1H
-- Deduplication using `reminder_logs`
-- Customer-specific preferred channels
-- Quiet-hours-aware reminder suppression
-
-### 5) Messaging Platform Integrations
-
-- Normalized inbound/outbound payload adapters for:
-  - Web
-  - WhatsApp
-  - Telegram
-  - Slack
-- Real provider senders implemented for:
-  - WhatsApp Cloud API
-  - Telegram Bot API
-  - Slack Incoming Webhooks
-
-### 6) Persistent Webhook Sessions
-
-- Session state stored in SQLite (`webhook_sessions`) for continuity across requests/restarts
-
-## Setup
-
-## 1. Clone and enter project
+## Run it
 
 ```bash
-git clone <your-repo-url>
-cd "clinic bot"
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+ollama serve & ollama pull llama3.2:1b
+
+streamlit run app.py                                  # chat UI
+uvicorn api.webhook_api:app --port 8000 --reload      # webhook API, GET /health
 ```
 
-## 2. Create and activate virtual environment
+Optional settings go in `.env`: `OLLAMA_MODEL`, `GOOGLE_SERVICE_ACCOUNT_FILE` / `GOOGLE_CALENDAR_ID` / `CLINIC_TIMEZONE`, `WHATSAPP_ACCESS_TOKEN` / `WHATSAPP_PHONE_NUMBER_ID`, `TELEGRAM_BOT_TOKEN`, `SLACK_INCOMING_WEBHOOK_URL`. Without calendar credentials the bot sends `.ics` invites instead.
+
+## Test and evaluate
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python -m pytest tests_new/ -q                    # deterministic, no model, runs in CI
+python evaluation/eval_router.py --scripted       # router eval offline
+python evaluation/eval_router.py --repeats 3      # router eval against live Ollama
 ```
 
-> Note: The project uses `.venv` in the workspace. If you previously used `venv`, switch to `.venv`.
+CI (`.github/workflows/ci.yml`) runs the deterministic tests on every push; the live router eval runs on demand.
 
-## 3. Install dependencies
+## Limitations
 
-```bash
-python3 -m pip install --upgrade pip
-python3 -m pip install -r requirements.txt
-```
-
-## 4. Start Ollama and pull model
-
-```bash
-ollama serve
-ollama pull llama3.2:1b
-```
-
-## Environment Variables
-
-Create a `.env` file in project root (or export variables in shell).
-
-### Ollama
-
-```env
-OLLAMA_MODEL=llama3.2:1b
-```
-
-### Google Calendar (optional)
-
-```env
-GOOGLE_SERVICE_ACCOUNT_FILE=/absolute/path/to/service-account.json
-GOOGLE_CALENDAR_ID=your_calendar_id@group.calendar.google.com
-CLINIC_TIMEZONE=Asia/Kolkata
-```
-
-### WhatsApp Cloud API (optional)
-
-```env
-WHATSAPP_ACCESS_TOKEN=...
-WHATSAPP_PHONE_NUMBER_ID=...
-WHATSAPP_API_VERSION=v21.0
-```
-
-### Telegram (optional)
-
-```env
-TELEGRAM_BOT_TOKEN=...
-```
-
-### Slack (optional)
-
-```env
-SLACK_INCOMING_WEBHOOK_URL=https://hooks.slack.com/services/...
-```
-
-## Running the App
-
-### Streamlit UI
-
-```bash
-streamlit run app.py
-```
-
-### FastAPI Webhook Service
-
-```bash
-uvicorn api.webhook_api:app --host 0.0.0.0 --port 8000 --reload
-```
-
-Health check:
-
-```bash
-curl http://localhost:8000/health
-```
-
-## API Endpoints
-
-### Webhook
-
-`POST /webhook/{platform}`
-
-Platforms: `web`, `whatsapp`, `telegram`, `slack`
-
-Example request (web):
-
-```json
-{
-  "user_id": "user_123",
-  "payload": {
-    "text": "Hi",
-    "user_id": "user_123"
-  }
-}
-```
-
-### Customer Preferences
-
-- `GET /preferences/{customer_id}`
-- `POST /preferences/{customer_id}`
-
-Example POST body:
-
-```json
-{
-  "preferred_channels": ["sms", "whatsapp", "telegram"],
-  "quiet_start": "22:00",
-  "quiet_end": "07:00",
-  "timezone": "Asia/Kolkata",
-  "telegram_chat_id": "123456789",
-  "slack_webhook_url": "https://hooks.slack.com/services/...",
-  "whatsapp_number": "919999999999"
-}
-```
-
-## Database Tables
-
-The app auto-creates and maintains the following SQLite tables:
-- `doctors`
-- `customers`
-- `bookings`
-- `reminder_logs`
-- `customer_preferences`
-- `webhook_sessions`
-
-## Testing
-
-Run all tests:
-
-```bash
-python3 -m pytest -q
-```
-
-Run selected scripts/tests:
-
-```bash
-python3 test/test_service.py
-python3 test/test_agent.py
-python3 -m pytest -q test/test_new_features.py
-python3 -m pytest -q test/test_persistence_and_preferences.py
-python3 -m pytest -q test/test_webhook_scheduler.py
-```
-
-If `pytest` is not found, install requirements in the active `.venv` and retry.
-
-## Common Troubleshooting
-
-### 1) `Connection refused` to Ollama
-
-- Ensure `ollama serve` is running
-- Verify with:
-
-```bash
-curl http://localhost:11434/api/tags
-```
-
-### 2) Virtual environment activation fails
-
-- Activate `.venv` instead of `venv`:
-
-```bash
-source .venv/bin/activate
-```
-
-### 3) Google Calendar not creating events
-
-- Confirm `GOOGLE_SERVICE_ACCOUNT_FILE` and `GOOGLE_CALENDAR_ID`
-- Ensure service account has access to target calendar
-- Without credentials, app falls back to ICS invites
-
-### 4) Messaging provider sends fail
-
-- Verify provider tokens/webhook URLs are set correctly
-- Check `data/notifications.log` for failure details
-
-## Open Source Notes
-
-This project is designed as an open-source reference architecture combining:
-- Local LLM orchestration
-- Workflow agents
-- Webhook integrations
-- Scheduling and notifications
-- Practical production concerns (state persistence, preferences, quiet hours)
-
-Contributions and improvements are welcome.
-
-## License
-
-Add your preferred OSS license (for example MIT) in a `LICENSE` file.
+20 cases, one model, single-turn routing, and no end-to-end booking-completion metric yet. Regex PII redaction catches structured identifiers but not free-text names. Details in [EVALUATION.md](EVALUATION.md#limitations).
