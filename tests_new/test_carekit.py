@@ -4,7 +4,7 @@ The existing files under `test/` print things and assert nothing — so nothing
 can fail, and they are not tests. Everything below is deterministic: no Ollama,
 no network, runs in well under a second.
 
-The point worth making in an interview: **the state machine is not
+The key idea: **the state machine is not
 non-deterministic, only the model is.** Separate those two and the guards, the
 parsers, the privacy layer and the intent rules all become ordinary unit tests.
 """
@@ -223,26 +223,31 @@ def test_audit_never_writes_patient_identity(tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------------ schema
-def test_shipped_database_matches_the_schema_in_code():
+def test_init_db_creates_every_table_in_the_schema(tmp_path, monkeypatch):
     """Regression guard for a real bug.
 
-    `db.init_db()` defines six tables. The committed `clinic.db` had three —
+    `db.init_db()` defines six tables. An old local `clinic.db` had three:
     `init_db()` was never re-run after `customer_preferences`, `webhook_sessions`
     and `reminder_logs` were added. Every booking crashed at the final step with
-    `sqlite3.OperationalError: no such table: customer_preferences`, so no
-    booking could complete on a fresh clone.
+    `sqlite3.OperationalError: no such table: customer_preferences`.
 
-    Schema drift between code and a committed database file is invisible until
-    someone exercises the path that touches the missing table — which is why
-    this is a test and not a comment.
+    `clinic.db` holds patient data and is git-ignored, so this builds a fresh
+    database in a temporary folder and checks that every table declared in
+    `db.py` is actually created.
     """
     import re
     import sqlite3
 
+    from data import db
+
     db_py = (ROOT / "data" / "db.py").read_text()
     declared = set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", db_py))
 
-    con = sqlite3.connect(ROOT / "data" / "clinic.db")
+    path = tmp_path / "clinic.db"
+    monkeypatch.setattr(db, "DB_PATH", str(path))
+    db.init_db()
+
+    con = sqlite3.connect(path)
     try:
         present = {r[0] for r in con.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -250,7 +255,4 @@ def test_shipped_database_matches_the_schema_in_code():
         con.close()
 
     missing = declared - present
-    assert not missing, (
-        f"clinic.db is missing {sorted(missing)}. Run: python -c "
-        f"'from data.db import init_db; init_db()'"
-    )
+    assert not missing, f"init_db() does not create {sorted(missing)}"
