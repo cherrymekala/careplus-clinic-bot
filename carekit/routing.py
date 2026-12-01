@@ -25,7 +25,7 @@ the model produced, then check the result against the state machine's own rules.
 The validation stays exactly as strict as before; only the extraction gets
 generous.
 
-And say the real answer in an interview: with a provider that offers structured
+The better answer: with a provider that offers structured
 output or constrained decoding, you constrain the generation to the enum and
 never write this function. This is the fallback for a local model that has no
 such mode.
